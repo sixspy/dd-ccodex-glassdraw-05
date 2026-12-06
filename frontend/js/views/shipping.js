@@ -1,6 +1,24 @@
 (function (global) {
   const { defineComponent, ref, onMounted, h } = Vue;
 
+  function wallRefCell(l) {
+    const ref = l.wall_ref;
+    if (!ref) return "—";
+    if (ref.status === "measured" && ref.usable_mm != null) {
+      return ref.usable_mm + " mm 实测";
+    }
+    if (ref.status === "blocked_estimate") {
+      const detail = (ref.flagged || [])
+        .map(function (f) {
+          return f.sample_tube_no + " " + f.measured_mm + "mm";
+        })
+        .join("、");
+      return "拦截：" + detail + "（空读估算，不得放行）";
+    }
+    if (ref.status === "pending") return "待测（尚无有效实测毫米）";
+    return "—";
+  }
+
   const ShippingView = defineComponent({
     name: "ShippingView",
     setup() {
@@ -35,6 +53,7 @@
           await load();
         } catch (e) {
           err.value = e.message;
+          await load();
         }
       }
 
@@ -52,10 +71,23 @@
       onMounted(load);
 
       return function render() {
+        const blockedLots = lots.value.filter(function (l) {
+          return l.wall_ref && l.wall_ref.status === "blocked_estimate";
+        });
         return h("div", {}, [
           h("h2", { class: "page-title" }, "出窑合格"),
           err.value ? h("div", { class: "alert error" }, err.value) : null,
           ok.value ? h("div", { class: "alert ok" }, ok.value) : null,
+          blockedLots.length
+            ? h(
+                "div",
+                { class: "alert error" },
+                "壁厚闸口拦截：批次 " +
+                  blockedLots.map(function (l) { return l.lot_code; }).join("、") +
+                  " 的窑位存在测厚仪空读却带估算毫米（如 G-05 的 1.2mm）；" +
+                  "页面标注待测不够，库里的假毫米必须经测厚联检事务拒绝/隔离后，出窑才能放行。"
+              )
+            : null,
           h("div", { class: "card" }, [
             h("h3", {}, "合格章与应力联检"),
             h("label", {}, "批次 ID"),
@@ -99,6 +131,7 @@
                   h("th", {}, "出窑"),
                   h("th", {}, "应力"),
                   h("th", {}, "合格章"),
+                  h("th", {}, "壁厚引用（测厚毫米）"),
                   h("th", {}, "状态"),
                 ]),
               ]),
@@ -112,6 +145,7 @@
                     h("td", {}, l.out_tube_count != null ? l.out_tube_count : "—"),
                     h("td", {}, l.stress_checked ? "已检" : "未检"),
                     h("td", {}, l.stamp_applied ? "已盖" : "未盖"),
+                    h("td", { class: "wall-ref-cell" }, wallRefCell(l)),
                     h("td", {}, l.ship_status),
                   ]);
                 })

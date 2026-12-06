@@ -11,6 +11,24 @@
     else localStorage.removeItem(TOKEN_KEY);
   }
 
+  function detailToMessage(detail) {
+    if (detail == null) return "请求失败";
+    if (typeof detail === "string") return detail;
+    if (Array.isArray(detail)) {
+      return detail
+        .map(function (d) {
+          if (d && typeof d === "object") {
+            if (d.msg) return d.msg; // pydantic 校验错误
+            return d.message || d.cut || JSON.stringify(d); // 切口拦截结果
+          }
+          return String(d);
+        })
+        .join("；");
+    }
+    if (typeof detail === "object") return detail.message || JSON.stringify(detail);
+    return String(detail);
+  }
+
   async function request(path, options) {
     const opts = options || {};
     const headers = Object.assign({ "Content-Type": "application/json" }, opts.headers || {});
@@ -23,7 +41,7 @@
     else body = await resp.text();
     if (!resp.ok) {
       const detail = body && body.detail ? body.detail : body;
-      throw new Error(typeof detail === "string" ? detail : JSON.stringify(detail));
+      throw new Error(detailToMessage(detail));
     }
     return body;
   }
@@ -95,6 +113,16 @@
       },
       markReturn(id) {
         return request("/api/v1/gauges/wall/" + id + "/return", { method: "POST" });
+      },
+      pending() {
+        return request("/api/v1/gauges/pending");
+      },
+      chronicle(sample) {
+        const q = sample ? "?sample_tube_no=" + encodeURIComponent(sample) : "";
+        return request("/api/v1/gauges/chronicle" + q);
+      },
+      reconcile() {
+        return request("/api/v1/gauges/reconcile", { method: "POST" });
       },
     },
     shipping: {

@@ -125,6 +125,36 @@ CREATE TABLE IF NOT EXISTS shadow_holds (
     created_at TEXT NOT NULL,
     FOREIGN KEY (lot_id) REFERENCES ship_lots(id)
 );
+
+-- gd_f05：测厚仪空读的影子待测条（值为空，绝不携带估算毫米）；仪读有效后原子升正进 wall_gauges
+CREATE TABLE IF NOT EXISTS gauge_pending (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sample_tube_no TEXT NOT NULL UNIQUE,
+    kiln_slot_code TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    reporter_id INTEGER,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (reporter_id) REFERENCES users(id)
+);
+
+-- gd_f05：编年审计的毫米留痕（测定完成 / 空读挂待测 / 估算拒绝回滚 / 存量隔离），只追加
+CREATE TABLE IF NOT EXISTS gauge_chronicle (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sample_tube_no TEXT NOT NULL,
+    kiln_slot_code TEXT,
+    event_type TEXT NOT NULL,
+    measured_mm REAL,
+    gauge_reading_ok INTEGER NOT NULL DEFAULT 0,
+    actor_id INTEGER,
+    actor_name TEXT,
+    ref_gauge_id INTEGER,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_gauge_chronicle_sample ON gauge_chronicle(sample_tube_no, id);
+CREATE INDEX IF NOT EXISTS idx_wall_gauges_blank_estimate
+    ON wall_gauges(gauge_reading_ok, measured_mm);
 """
 
 TABLE_NAMES = [
@@ -138,4 +168,6 @@ TABLE_NAMES = [
     "maint_plates",
     "mutex_events",
     "shadow_holds",
+    "gauge_pending",
+    "gauge_chronicle",
 ]

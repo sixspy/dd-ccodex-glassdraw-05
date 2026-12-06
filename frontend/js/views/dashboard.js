@@ -34,8 +34,10 @@
                   ["已入窑志", d.anneal.logged_segments],
                 ]),
                 group("测厚联检", [
+                  ["联检完成", d.gauges.completed_count ?? 0],
                   ["待回样", d.gauges.pending_samples],
                   ["空读", d.gauges.bad_reads],
+                  ["拦截估算", d.gauges.blocked_estimates ?? 0],
                   ["均值壁厚", d.gauges.avg_wall_mm || "—"],
                 ]),
                 group("出窑", [

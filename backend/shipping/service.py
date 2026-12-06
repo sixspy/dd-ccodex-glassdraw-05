@@ -20,10 +20,80 @@ def list_lots(status: str | None = None) -> list[dict[str, Any]]:
         LEFT JOIN furnace_runs r ON r.id = l.run_id
         """
         if status:
-            return fetch_all(conn, sql + " WHERE l.ship_status = ? ORDER BY l.id DESC", (status,))
-        return fetch_all(conn, sql + " ORDER BY l.id DESC LIMIT 200")
+            rows = fetch_all(conn, sql + " WHERE l.ship_status = ? ORDER BY l.id DESC", (status,))
+        else:
+            rows = fetch_all(conn, sql + " ORDER BY l.id DESC LIMIT 200")
+        for lot in rows:
+            lot["wall_ref"] = wall_reference_for_slot(conn, lot.get("slot_code"))
+        return rows
     finally:
         conn.close()
+
+
+def wall_reference_for_slot(conn, slot_code: str | None) -> dict[str, Any]:
+    """出窑合格服务对测厚毫米的引用口径（gd_f05）。
+
+    只承认 gauge_reading_ok=1 且 measured_mm 非空的实测毫米；
+    同一窑位若存在“空读却带毫米”的事故行（如 G-05 的 1.2），
+    引用状态为 blocked_estimate —— 出窑放行不得读取该假毫米。
+    """
+    empty = {
+        "status": "unknown",
+        "usable_mm": None,
+        "latest_mm": None,
+        "flagged": [],
+        "measured": [],
+    }
+    if not slot_code:
+        return empty
+    rows = fetch_all(
+        conn,
+        "SELECT * FROM wall_gauges WHERE kiln_slot_code = ? ORDER BY id DESC",
+        (slot_code,),
+    )
+    flagged = [
+        {
+            "sample_tube_no": r["sample_tube_no"],
+            "measured_mm": r["measured_mm"],
+            "gauge_id": r["id"],
+            "gauge_reading_ok": r["gauge_reading_ok"],
+        }
+        for r in rows
+        if not r.get("gauge_reading_ok") and r.get("measured_mm") is not None
+    ]
+    measured = [
+        {
+            "sample_tube_no": r["sample_tube_no"],
+            "measured_mm": r["measured_mm"],
+            "gauge_id": r["id"],
+        }
+        for r in rows
+        if r.get("gauge_reading_ok") and r.get("measured_mm") is not None
+    ]
+    if flagged:
+        return {
+            "status": "blocked_estimate",
+            "usable_mm": None,  # 假毫米绝不可作为放行壁厚
+            "latest_mm": float(measured[0]["measured_mm"]) if measured else None,
+            "flagged": flagged,
+            "measured": measured[:5],
+        }
+    if not measured:
+        return {
+            "status": "pending",
+            "usable_mm": None,
+            "latest_mm": None,
+            "flagged": [],
+            "measured": [],
+        }
+    latest = measured[0]
+    return {
+        "status": "measured",
+        "usable_mm": float(latest["measured_mm"]),
+        "latest_mm": float(latest["measured_mm"]),
+        "flagged": [],
+        "measured": measured[:5],
+    }
 
 
 def list_slots() -> list[dict[str, Any]]:
@@ -102,23 +172,38 @@ def apply_pass_stamp(lot_id: int, stress_mpa: float, stamper_id: int) -> dict[st
     lot = _get_lot(lot_id)
     if not lot:
         return {"ok": False, "reason": "批次不存在"}
-    gauge_pending = fetch_one(
-        get_connection(),
-        "SELECT COUNT(*) AS c FROM wall_gauges WHERE sample_returned = 0",
-    )
-    ctx = {
-        "sample_returned": 0 if gauge_pending and gauge_pending["c"] else 1,
-        "stress_checked": lot.get("stress_checked", 0),
-        "stamp_applied": lot.get("stamp_applied", 0),
-    }
-    cuts = run_cut_checks("ship_stamp", ctx)
-    blocking = [c for c in cuts if c.get("block")]
-    if blocking:
-        return {"ok": False, "cuts": blocking}
-    if not lot.get("stress_checked"):
-        return {"ok": False, "reason": "出窑缺应力快测联检"}
     conn = get_connection()
     try:
+        # gd_f05：出窑合格必须引用测厚毫米；窑位上存在空读估算假值时严禁按 1.2 放行
+        slot_row = fetch_one(conn, "SELECT slot_code FROM kiln_slots WHERE id = ?", (lot.get("slot_id"),))
+        wall_ref = wall_reference_for_slot(conn, slot_row["slot_code"] if slot_row else None)
+        if wall_ref["status"] == "blocked_estimate":
+            flagged_text = "、".join(
+                f"{f['sample_tube_no']} 的 {f['measured_mm']}mm（空读估算）"
+                for f in wall_ref["flagged"]
+            )
+            return {
+                "ok": False,
+                "reason": f"测厚仪空读禁用估算壁厚顶替：{flagged_text} 不得作为出窑合格壁厚，"
+                          "请先完成有效仪读升正或隔离估算值",
+                "wall_ref": wall_ref,
+            }
+
+        gauge_pending = fetch_one(
+            conn,
+            "SELECT COUNT(*) AS c FROM wall_gauges WHERE sample_returned = 0",
+        )
+        ctx = {
+            "sample_returned": 0 if gauge_pending and gauge_pending["c"] else 1,
+            "stress_checked": lot.get("stress_checked", 0),
+            "stamp_applied": lot.get("stamp_applied", 0),
+        }
+        cuts = run_cut_checks("ship_stamp", ctx)
+        blocking = [c for c in cuts if c.get("block")]
+        if blocking:
+            return {"ok": False, "cuts": blocking}
+        if not lot.get("stress_checked"):
+            return {"ok": False, "reason": "出窑缺应力快测联检"}
         conn.execute(
             "INSERT INTO stress_stamps (lot_id, stress_mpa, prefill_blocked, stamped_at, stamper_id)"
             " VALUES (?,?,?,?,?)",
@@ -129,7 +214,7 @@ def apply_pass_stamp(lot_id: int, stress_mpa: float, stamper_id: int) -> dict[st
             (_utc_now(), lot_id),
         )
         conn.commit()
-        return {"ok": True}
+        return {"ok": True, "wall_ref": wall_ref}
     finally:
         conn.close()
 
